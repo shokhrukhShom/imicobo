@@ -100,6 +100,8 @@
   .spinner{width:56px;height:56px;border-radius:50%;border:4px solid rgba(255,255,255,.14);border-top-color:var(--accent);animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   .loading .lt{color:var(--dim);font-size:15px}
+  .loading .lbar{width:min(360px,70vw);height:8px;background:rgba(255,255,255,.12);border-radius:6px;overflow:hidden;margin-top:2px}
+  .loading .lbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .15s linear}
   .reviewBar{position:absolute;top:12px;left:16px;z-index:21;display:none;align-items:center}
   .reviewBar.show{display:flex}
   .countdown{position:absolute;left:0;right:0;top:var(--pitchH);bottom:0;display:none;align-items:center;justify-content:center;z-index:6;
@@ -208,7 +210,7 @@
 
   <div id="playerPanel" class="hidden">
     <div class="stage" id="stage">
-      <video class="bg-vid" id="bgVid" src="/beta/bg_animation/bg_animation.mp4" muted loop playsinline preload="auto"></video>
+      <video class="bg-vid" id="bgVid" muted loop playsinline preload="auto"></video>
       <video class="bg-cam" id="bgCam" style="display:none" autoplay muted playsinline></video>
       <div class="bg-grad" id="bgGrad" style="display:none"></div>
       <div class="bg-dim"></div>
@@ -220,7 +222,7 @@
       <div class="karaoke" id="karaoke"></div>
       <canvas class="pitch" id="lane"></canvas>
       <div class="countdown" id="countdown"></div>
-      <div class="loading" id="loading"><div class="spinner"></div><div class="lt">Loading song…</div></div>
+      <div class="loading" id="loading"><div class="spinner"></div><div class="lt" id="loadingText">Loading…</div><div class="lbar"><i id="loadingBar"></i></div></div>
       <div class="reviewBar" id="reviewBar"><button class="btn ref" onclick="exitReview()">← Back to score</button>
         <span style="color:var(--dim);font-size:13px;margin-left:10px">Your takes — each singer in their colour</span></div>
 
@@ -389,16 +391,15 @@ function whenReady(a){ return new Promise(res=>{ if(a.readyState>=3) return res(
   a.addEventListener('canplaythrough',d); a.addEventListener('loadeddata',d); }); }
 function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
+let lastAudioUrls=[];
 async function openSong(s){
-  stopPreview(); song=s;
+  stopPreview(); closePair(); song=s;
   $('libraryPanel').classList.add('hidden'); $('playerPanel').classList.remove('hidden');
   $('backBtn').classList.remove('hidden'); $('hdr').textContent=s.title; $('resultOverlay').classList.add('hidden');
-  $('loading').classList.add('show');                       // loading popup while everything loads
+  lastAudioUrls.forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(_){} }); lastAudioUrls=[];
+  $('loadingBar').style.width='0%'; $('loadingText').textContent='Loading… 0%'; $('loading').classList.add('show');
   applyBg();
-  instrAudio=new Audio(s.instrument); origAudio=new Audio(s.original); instrAudio.preload=origAudio.preload='auto';
-  instrAudio.addEventListener('ended',onSongEnded);
-  origAudio.addEventListener('ended',()=>{ if(referenceMode) finishSong(); });   // end even if finishing in sing-along
-  instrAudio.addEventListener('loadedmetadata',()=>{ $('seek').max=instrAudio.duration||0; updateTime(); });
+  // 1) small text data first — always fresh (lyrics/pitch can change during authoring)
   const bust='?t='+Date.now();
   try{
     const [pj,lt]=await Promise.all([ fetch(s.pitch+bust,{cache:'no-store'}).then(r=>r.json()), fetch(s.lyrics+bust,{cache:'no-store'}).then(r=>r.text()) ]);
@@ -406,13 +407,28 @@ async function openSong(s){
   }catch(e){ pitchData={notes:[],offset:0}; lrcWords=[]; cues=[]; }
   computeLaneRange(); resetGameState();
   requestAnimationFrame(()=>{ fitLane(); drawLane(0); });
-  // fully load backing + original (+ the animation, if that's the background) before starting
-  const needs=[whenReady(instrAudio),whenReady(origAudio)];
-  if(bgMode==='animation') needs.push(whenBgReady());
-  await Promise.race([ Promise.all(needs), wait(20000) ]);
+  // 2) big media with a real progress bar (cached by the browser → fast next time)
+  const prog={};
+  const setBar=()=>{ let L=0,T=0; for(const k in prog){ L+=prog[k].l; T+=prog[k].t; } const pct=T?Math.min(100,Math.round(L/T*100)):0;
+    $('loadingBar').style.width=pct+'%'; $('loadingText').textContent='Loading… '+pct+'%'; };
+  const mk=k=>(l,t)=>{ prog[k]={l,t}; setBar(); };
+  const loadMedia=async(url,k)=>{ try{ const b=await fetchBlobProgress(url,mk(k)); return URL.createObjectURL(b); }
+    catch(e){ prog[k]={l:1,t:1}; setBar(); return url; } };   // fall back to direct URL on failure
+  const vidJob = (bgMode==='animation') ? loadBgVideo(mk('video')) : Promise.resolve();
+  const [bUrl,oUrl] = await Promise.all([ loadMedia(s.instrument,'backing'), loadMedia(s.original,'original') ]);
+  await vidJob;
   if(song!==s) return;                                       // user navigated away while loading
+  lastAudioUrls=[bUrl,oUrl];
+  instrAudio=new Audio(); origAudio=new Audio(); instrAudio.preload=origAudio.preload='auto';
+  instrAudio.src=bUrl; origAudio.src=oUrl;
+  instrAudio.addEventListener('ended',onSongEnded);
+  origAudio.addEventListener('ended',()=>{ if(referenceMode) finishSong(); });
+  instrAudio.addEventListener('loadedmetadata',()=>{ $('seek').max=instrAudio.duration||0; updateTime(); });
+  // 3) wait until the (now in-memory) audio can play, then go
+  await Promise.race([ Promise.all([whenReady(instrAudio),whenReady(origAudio)]), wait(8000) ]);
+  if(song!==s) return;
   $('loading').classList.remove('show');
-  showControls(); startPlay();                               // auto-play once loaded
+  showControls(); startPlay();
 }
 function goBack(){ stopAll(); stopCam(); reviewMode=false; $('reviewBar').classList.remove('show'); $('loading').classList.remove('show');
   if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});
@@ -763,17 +779,36 @@ document.addEventListener('fullscreenchange',()=>{ const fs=!!document.fullscree
 
 /* background mode: Animation (default) | Webcam | Glow (cheap animated gradient) | Dark. Persisted per screen. */
 let bgMode = (()=>{ try{ let m=localStorage.getItem('imicobo.beta.bg')||'animation'; if(m==='video') m='animation'; return m; }catch(_){ return 'animation'; } })();
-let bgReady=false, bgSafety=null, camStream=null;
+let bgReady=false, camStream=null;
+const VIDEO_URL='/beta/bg_animation/bg_animation.mp4';
+let vidObjUrl=null, vidPromise=null;
 function bufferedAhead(v,secs){ try{ for(let i=0;i<v.buffered.length;i++){ if(v.buffered.start(i)<=0.35 && v.buffered.end(i)>=secs) return true; } }catch(_){} return v.readyState>=4; }
-function videoReadyCheck(){ const v=$('bgVid'); if(bgReady||!v) return; if(bufferedAhead(v,8)){ bgReady=true; applyBg(); } }
+function videoReadyCheck(){ const v=$('bgVid'); if(bgReady||!v||!v.src) return; if(bufferedAhead(v,8)){ bgReady=true; applyBg(); } }
 function initBgVideo(){ const v=$('bgVid'); if(!v) return;
   ['progress','canplay','canplaythrough','loadeddata'].forEach(ev=>v.addEventListener(ev,videoReadyCheck));
-  v.addEventListener('waiting',()=>{ bgReady=false; applyBg(); });   // ran out of buffer → fall back to glow
+  v.addEventListener('waiting',()=>{ if(!vidObjUrl){ bgReady=false; applyBg(); } });  // streaming fallback only
   v.addEventListener('playing',()=>{ bgReady=true; applyBg(); });
-  try{ v.load(); }catch(_){}
-  clearTimeout(bgSafety); bgSafety=setTimeout(()=>{ bgReady=true; applyBg(); },12000);   // show it anyway if events never fire
 }
-function whenBgReady(){ return new Promise(res=>{ if(bgReady) return res(); const iv=setInterval(()=>{ if(bgReady){ clearInterval(iv); res(); } },150); }); }
+/* stream a file into a blob while reporting bytes (uses the browser HTTP cache → fast 2nd time) */
+function fetchBlobProgress(url, cb){
+  return fetch(url).then(resp=>{ if(!resp.ok) throw new Error('fetch '+resp.status+' '+url);
+    const total=+resp.headers.get('Content-Length')||0;
+    if(!resp.body||!resp.body.getReader) return resp.blob().then(b=>{ cb&&cb(b.size,b.size||1); return b; });
+    const reader=resp.body.getReader(); let loaded=0; const chunks=[];
+    return (function pump(){ return reader.read().then(({done,value})=>{ if(done) return new Blob(chunks);
+      chunks.push(value); loaded+=value.length; cb&&cb(loaded,total||loaded+1); return pump(); }); })(); });
+}
+/* download the animation once, cache the blob for the session, set it as the bg video */
+function loadBgVideo(onProg){
+  if(vidObjUrl){ onProg&&onProg(1,1); return Promise.resolve(); }
+  if(vidPromise) return vidPromise;
+  vidPromise=fetchBlobProgress(VIDEO_URL,onProg).then(blob=>{
+    vidObjUrl=URL.createObjectURL(blob); const v=$('bgVid'); v.src=vidObjUrl; try{ v.load(); }catch(_){}
+    bgReady=true; applyBg();
+  }).catch(()=>{ const v=$('bgVid'); if(!v.src){ v.src=VIDEO_URL; try{ v.load(); }catch(_){} }  // streaming fallback
+    onProg&&onProg(1,1); });
+  return vidPromise;
+}
 async function startCam(){ if(camStream) return true;
   try{ camStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720}},audio:false});
     const c=$('bgCam'); c.srcObject=camStream; await c.play().catch(()=>{}); return true; }catch(e){ return false; } }
@@ -793,7 +828,7 @@ function applyBg(){ const v=$('bgVid'), gr=$('bgGrad'), cam=$('bgCam'), sel=$('b
     startCam().then(ok=>{ if(bgMode!=='webcam') return; if(ok){ cam.style.display=''; gr.style.display='none'; } else { setBg('glow'); } });
   }
 }
-function setBg(m){ bgMode=m; try{ localStorage.setItem('imicobo.beta.bg',m); }catch(_){} applyBg(); showControls(); }
+function setBg(m){ bgMode=m; try{ localStorage.setItem('imicobo.beta.bg',m); }catch(_){} applyBg(); showControls(); if(m==='animation'&&!vidObjUrl) loadBgVideo(); }
 
 let ctlTimer=null;
 function syncPairMini(){ const pm=$('pairMini'); if(!pm) return;
