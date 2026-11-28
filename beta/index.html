@@ -69,6 +69,13 @@
     border-radius:16px;flex:1 1 auto;min-height:300px;overflow:hidden}
   .stage:fullscreen{border-radius:0;border:none}
   .bg-vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;transform:translateZ(0);will-change:transform;backface-visibility:hidden}
+  /* lightweight animated fallback (no video decode) */
+  .bg-grad{position:absolute;inset:0;z-index:0;overflow:hidden;background:radial-gradient(circle at 30% 20%,#0f2236,#070b12 60%)}
+  .bg-grad::before,.bg-grad::after{content:'';position:absolute;width:60vmax;height:60vmax;border-radius:50%;filter:blur(50px);opacity:.42;will-change:transform}
+  .bg-grad::before{background:#1e6b8c;left:-12vmax;top:-14vmax;animation:drift1 26s ease-in-out infinite alternate}
+  .bg-grad::after{background:#6b2e8c;right:-12vmax;bottom:-14vmax;animation:drift2 32s ease-in-out infinite alternate}
+  @keyframes drift1{to{transform:translate(22vmax,16vmax)}}
+  @keyframes drift2{to{transform:translate(-20vmax,-12vmax)}}
   .bg-dim{position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(0,0,0,.5),rgba(0,0,0,.2) 38%,rgba(0,0,0,.72))}
   .karaoke{position:absolute;left:0;right:0;top:var(--pitchH);bottom:0;z-index:2;padding:0 22px;
     display:flex;flex-direction:column;gap:clamp(10px,1.8vw,22px);align-items:center;justify-content:center;text-align:center}
@@ -198,7 +205,8 @@
 
   <div id="playerPanel" class="hidden">
     <div class="stage" id="stage">
-      <video class="bg-vid" id="bgVid" src="/beta/bg_animation/bg_animation.mp4" autoplay muted loop playsinline></video>
+      <video class="bg-vid" id="bgVid" src="/beta/bg_animation/bg_animation.mp4" muted loop playsinline preload="auto"></video>
+      <div class="bg-grad" id="bgGrad" style="display:none"></div>
       <div class="bg-dim"></div>
       <div class="songbar"><i id="songbarFill"></i></div>
       <div class="pairMini" id="pairMini"><div class="pm-qr" id="pmQr"></div><div class="pm-code" id="pmCode">––––––</div><div class="pm-lbl">Pair phone</div></div>
@@ -223,6 +231,7 @@
         </div>
         <div class="crow2">
           <button class="btn ref" id="refBtn" onclick="toggleReference()">🎧 Hear original</button>
+          <button class="btn ref" id="bgBtn" title="Background: Video / Glow / Dark" onclick="cycleBg()">🎞️ Video</button>
           <label class="ctl">🎙️ Mic <input type="range" id="micVol" min="0" max="1" step="0.01" value="1"></label>
           <label class="ctl" title="Slide until the green trail sits on the note bars">⏱️ Sync <input type="range" id="sync" min="-1" max="1" step="0.01" value="0.2"><span id="syncVal" style="font-family:var(--mono)">+200ms</span></label>
           <span class="refnote" id="refNote"></span>
@@ -285,6 +294,7 @@ async function boot(){
     pollTimer=setInterval(pollRoom,900);
   }catch(e){ $('code').textContent='relay?'; }
   loadLibrary();                 // songs are browsable right away
+  initBgVideo(); applyBg();      // start buffering the bg video; show glow until it can play smoothly
   if(!anyLive()) openPair();     // prompt to connect only when no phone is paired
 }
 async function pollRoom(){
@@ -374,7 +384,7 @@ async function openSong(s){
   $('libraryPanel').classList.add('hidden'); $('playerPanel').classList.remove('hidden');
   $('backBtn').classList.remove('hidden'); $('hdr').textContent=s.title; $('resultOverlay').classList.add('hidden');
   $('loading').classList.add('show');                       // loading popup while everything loads
-  try{ $('bgVid').play().catch(()=>{}); }catch(_){}
+  applyBg();
   instrAudio=new Audio(s.instrument); origAudio=new Audio(s.original); instrAudio.preload=origAudio.preload='auto';
   instrAudio.addEventListener('ended',onSongEnded);
   origAudio.addEventListener('ended',()=>{ if(referenceMode) finishSong(); });   // end even if finishing in sing-along
@@ -448,7 +458,7 @@ function songTime(){ const a=referenceMode?origAudio:instrAudio; return a?a.curr
 function togglePlay(){ if(!song) return; kickAudio();
   if(playing){ pausePlay(); return; } if(finished){ restartSong(); return; } startPlay(); }
 function startPlay(){ started=true; finished=false; referenceMode=false; $('resultOverlay').classList.add('hidden');
-  try{ $('bgVid').play().catch(()=>{}); }catch(_){} instrAudio.play().catch(refreshSoundGate); playing=true; $('playBtn').textContent='⏸';
+  if(bgMode==='video'&&bgReady){ try{ $('bgVid').play().catch(()=>{}); }catch(_){} } instrAudio.play().catch(refreshSoundGate); playing=true; $('playBtn').textContent='⏸';
   lastT=performance.now()/1000; showControls(); setTimeout(refreshSoundGate,250); loop(); }
 function pausePlay(){ playing=false; $('playBtn').textContent='▶';
   try{ instrAudio.pause(); origAudio.pause(); }catch(_){} cancelAnimationFrame(rafId); rafId=null; showControls(); }
@@ -738,6 +748,27 @@ function toggleFS(){ const el=$('stage');
 document.addEventListener('fullscreenchange',()=>{ const fs=!!document.fullscreenElement; $('fsBtn').textContent=fs?'⤢':'⛶';
   requestAnimationFrame(()=>{ fitLane(); drawLane(songTime()-(pitchData.offset||0)-LAT); }); showControls(); });
 
+/* background mode: Video (default) → Glow (cheap animated gradient) → Dark (plain). Persisted per screen. */
+let bgMode = (()=>{ try{ return localStorage.getItem('imicobo.beta.bg')||'video'; }catch(_){ return 'video'; } })();
+let bgReady=false, bgSafety=null;
+function bufferedAhead(v,secs){ try{ for(let i=0;i<v.buffered.length;i++){ if(v.buffered.start(i)<=0.35 && v.buffered.end(i)>=secs) return true; } }catch(_){} return v.readyState>=4; }
+function videoReadyCheck(){ const v=$('bgVid'); if(bgReady||!v) return; if(bufferedAhead(v,8)){ bgReady=true; applyBg(); } }
+function initBgVideo(){ const v=$('bgVid'); if(!v) return;
+  ['progress','canplay','canplaythrough','loadeddata'].forEach(ev=>v.addEventListener(ev,videoReadyCheck));
+  v.addEventListener('waiting',()=>{ bgReady=false; applyBg(); });   // ran out of buffer → fall back to glow
+  v.addEventListener('playing',()=>{ bgReady=true; applyBg(); });
+  try{ v.load(); }catch(_){}
+  clearTimeout(bgSafety); bgSafety=setTimeout(()=>{ bgReady=true; applyBg(); },12000);   // show it anyway if events never fire
+}
+function applyBg(){ const v=$('bgVid'), gr=$('bgGrad'), btn=$('bgBtn'); if(!v||!gr) return;
+  if(bgMode==='video' && bgReady){ v.style.display=''; gr.style.display='none'; try{ v.play().catch(()=>{}); }catch(_){} }
+  else if(bgMode==='video'){ v.style.display='none'; try{ v.pause(); }catch(_){} gr.style.display=''; }  // buffering → glow placeholder
+  else { try{ v.pause(); }catch(_){} v.style.display='none'; gr.style.display = bgMode==='glow' ? '' : 'none'; }
+  if(btn) btn.textContent = '🎞️ '+(bgMode==='video'?'Video':bgMode==='glow'?'Glow':'Dark');
+}
+function cycleBg(){ bgMode = bgMode==='video'?'glow':bgMode==='glow'?'dark':'video';
+  try{ localStorage.setItem('imicobo.beta.bg',bgMode); }catch(_){} applyBg(); showControls(); }
+
 let ctlTimer=null;
 function syncPairMini(){ const pm=$('pairMini'); if(!pm) return;
   const show = !$('playerPanel').classList.contains('hidden') && !reviewMode && $('resultOverlay').classList.contains('hidden');
@@ -776,7 +807,7 @@ function detectPitch(buf,rate){ let rms=0; for(let i=0;i<buf.length;i++) rms+=bu
 const hzToMidi=hz=>69+12*Math.log2(hz/440);
 
 function kickAudio(){ if(actx&&actx.state!=='running') actx.resume().catch(()=>{}); players.forEach(p=>{ if(p.micEl&&p.micEl.paused) p.micEl.play().catch(()=>{}); });
-  try{ $('bgVid').play().catch(()=>{}); }catch(_){} [instrAudio,origAudio].forEach(a=>{ if(a&&!a.paused) a.play().catch(()=>{}); }); setTimeout(refreshSoundGate,150); }
+  if(bgMode==='video'&&bgReady){ try{ $('bgVid').play().catch(()=>{}); }catch(_){} } [instrAudio,origAudio].forEach(a=>{ if(a&&!a.paused) a.play().catch(()=>{}); }); setTimeout(refreshSoundGate,150); }
 function soundBlocked(){ return (actx&&actx.state==='suspended')||players.some(p=>p.micEl&&p.micEl.paused)||(playing&&instrAudio&&instrAudio.paused&&!referenceMode); }
 function refreshSoundGate(){ const g=$('soundGate'); if(g) g.classList.toggle('show',soundBlocked()); }
 ['click','touchstart','keydown','pointerdown'].forEach(ev=>document.addEventListener(ev,kickAudio,{passive:true}));
