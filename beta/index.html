@@ -389,17 +389,18 @@ let instrAudio=null, origAudio=null, referenceMode=false, playing=false, finishe
 function whenReady(a){ return new Promise(res=>{ if(a.readyState>=3) return res();
   const d=()=>{ a.removeEventListener('canplaythrough',d); a.removeEventListener('loadeddata',d); res(); };
   a.addEventListener('canplaythrough',d); a.addEventListener('loadeddata',d); }); }
+function whenCanPlay(a){ return new Promise(res=>{ if(a.readyState>=3) return res();   // playable (streams the rest while playing)
+  const d=()=>{ a.removeEventListener('canplay',d); a.removeEventListener('loadeddata',d); res(); };
+  a.addEventListener('canplay',d); a.addEventListener('loadeddata',d); }); }
 function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
-let lastAudioUrls=[];
 async function openSong(s){
   stopPreview(); closePair(); song=s;
   $('libraryPanel').classList.add('hidden'); $('playerPanel').classList.remove('hidden');
   $('backBtn').classList.remove('hidden'); $('hdr').textContent=s.title; $('resultOverlay').classList.add('hidden');
-  lastAudioUrls.forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(_){} }); lastAudioUrls=[];
-  $('loadingBar').style.width='0%'; $('loadingText').textContent='Loading… 0%'; $('loading').classList.add('show');
+  $('loadingBar').style.width='0%'; $('loadingText').textContent='Loading…'; $('loading').classList.add('show');
   applyBg();
-  // 1) small text data first — always fresh (lyrics/pitch can change during authoring)
+  // 1) small text data — always fresh (lyrics/pitch can change during authoring)
   const bust='?t='+Date.now();
   try{
     const [pj,lt]=await Promise.all([ fetch(s.pitch+bust,{cache:'no-store'}).then(r=>r.json()), fetch(s.lyrics+bust,{cache:'no-store'}).then(r=>r.text()) ]);
@@ -407,26 +408,21 @@ async function openSong(s){
   }catch(e){ pitchData={notes:[],offset:0}; lrcWords=[]; cues=[]; }
   computeLaneRange(); resetGameState();
   requestAnimationFrame(()=>{ fitLane(); drawLane(0); });
-  // 2) big media with a real progress bar (cached by the browser → fast next time)
-  const prog={};
-  const setBar=()=>{ let L=0,T=0; for(const k in prog){ L+=prog[k].l; T+=prog[k].t; } const pct=T?Math.min(100,Math.round(L/T*100)):0;
-    $('loadingBar').style.width=pct+'%'; $('loadingText').textContent='Loading… '+pct+'%'; };
-  const mk=k=>(l,t)=>{ prog[k]={l,t}; setBar(); };
-  const loadMedia=async(url,k)=>{ try{ const b=await fetchBlobProgress(url,mk(k)); return URL.createObjectURL(b); }
-    catch(e){ prog[k]={l:1,t:1}; setBar(); return url; } };   // fall back to direct URL on failure
-  const vidJob = (bgMode==='animation') ? loadBgVideo(mk('video')) : Promise.resolve();
-  const [bUrl,oUrl] = await Promise.all([ loadMedia(s.instrument,'backing'), loadMedia(s.original,'original') ]);
-  await vidJob;
-  if(song!==s) return;                                       // user navigated away while loading
-  lastAudioUrls=[bUrl,oUrl];
-  instrAudio=new Audio(); origAudio=new Audio(); instrAudio.preload=origAudio.preload='auto';
-  instrAudio.src=bUrl; origAudio.src=oUrl;
+  // 2) songs STREAM from the server (start when playable); only the animation is fully loaded (into storage)
+  instrAudio=new Audio(s.instrument); origAudio=new Audio(s.original); instrAudio.preload=origAudio.preload='auto';
   instrAudio.addEventListener('ended',onSongEnded);
   origAudio.addEventListener('ended',()=>{ if(referenceMode) finishSong(); });
   instrAudio.addEventListener('loadedmetadata',()=>{ $('seek').max=instrAudio.duration||0; updateTime(); });
-  // 3) wait until the (now in-memory) audio can play, then go
-  await Promise.race([ Promise.all([whenReady(instrAudio),whenReady(origAudio)]), wait(8000) ]);
-  if(song!==s) return;
+  const prog={};
+  const setBar=()=>{ let L=0,T=0; for(const k in prog){ L+=prog[k].l; T+=prog[k].t; }
+    if(T>0){ const pct=Math.min(100,Math.round(L/T*100)); $('loadingBar').style.width=pct+'%'; $('loadingText').textContent='Loading… '+pct+'%'; }
+    else { $('loadingBar').style.width='0%'; $('loadingText').textContent='Loading…'; } };
+  const mk=k=>(l,t)=>{ prog[k]={l,t}; setBar(); };
+  const vidJob = (bgMode==='animation') ? loadBgVideo(mk('video')) : Promise.resolve();
+  const audioReady = Promise.all([ whenCanPlay(instrAudio), whenCanPlay(origAudio) ]);
+  // start once the songs are playable AND the animation is ready (first time this waits on the download)
+  await Promise.race([ Promise.all([vidJob, audioReady]), wait(30000) ]);
+  if(song!==s) return;                                       // user navigated away while loading
   $('loading').classList.remove('show');
   showControls(); startPlay();
 }
@@ -798,15 +794,23 @@ function fetchBlobProgress(url, cb){
     return (function pump(){ return reader.read().then(({done,value})=>{ if(done) return new Blob(chunks);
       chunks.push(value); loaded+=value.length; cb&&cb(loaded,total||loaded+1); return pump(); }); })(); });
 }
-/* download the animation once, cache the blob for the session, set it as the bg video */
+/* load the animation once into persistent browser storage (Cache API) → instant on later visits.
+   Everything else (songs, lyrics) stays on the server and streams normally. */
+const BG_CACHE='imicobo-bg-v1';
 function loadBgVideo(onProg){
   if(vidObjUrl){ onProg&&onProg(1,1); return Promise.resolve(); }
   if(vidPromise) return vidPromise;
-  vidPromise=fetchBlobProgress(VIDEO_URL,onProg).then(blob=>{
-    vidObjUrl=URL.createObjectURL(blob); const v=$('bgVid'); v.src=vidObjUrl; try{ v.load(); }catch(_){}
-    bgReady=true; applyBg();
-  }).catch(()=>{ const v=$('bgVid'); if(!v.src){ v.src=VIDEO_URL; try{ v.load(); }catch(_){} }  // streaming fallback
-    onProg&&onProg(1,1); });
+  vidPromise=(async()=>{
+    let blob=null;
+    try{
+      if(window.caches){ const c=await caches.open(BG_CACHE); const hit=await c.match(VIDEO_URL);
+        if(hit){ blob=await hit.blob(); onProg&&onProg(1,1); }                         // already stored → instant
+        else { blob=await fetchBlobProgress(VIDEO_URL,onProg); try{ await c.put(VIDEO_URL,new Response(blob)); }catch(_){} }  // first time → download + store
+      } else { blob=await fetchBlobProgress(VIDEO_URL,onProg); }
+    }catch(e){ try{ blob=await fetchBlobProgress(VIDEO_URL,onProg); }catch(_){ blob=null; } }
+    if(blob){ vidObjUrl=URL.createObjectURL(blob); const v=$('bgVid'); v.src=vidObjUrl; try{ v.load(); }catch(_){} bgReady=true; applyBg(); }
+    else { const v=$('bgVid'); if(!v.src){ v.src=VIDEO_URL; try{ v.load(); }catch(_){} } onProg&&onProg(1,1); }   // streaming fallback
+  })();
   return vidPromise;
 }
 async function startCam(){ if(camStream) return true;
