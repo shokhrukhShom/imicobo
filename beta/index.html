@@ -68,14 +68,14 @@
   .stage{--pitchH:clamp(210px,40vh,400px);position:relative;background:#05070a;border:1px solid var(--line);
     border-radius:16px;flex:1 1 auto;min-height:300px;overflow:hidden}
   .stage:fullscreen{border-radius:0;border:none}
-  .bg-vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
+  .bg-vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;transform:translateZ(0);will-change:transform;backface-visibility:hidden}
   .bg-dim{position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(0,0,0,.5),rgba(0,0,0,.2) 38%,rgba(0,0,0,.72))}
   .karaoke{position:absolute;left:0;right:0;top:var(--pitchH);bottom:0;z-index:2;padding:0 22px;
     display:flex;flex-direction:column;gap:clamp(10px,1.8vw,22px);align-items:center;justify-content:center;text-align:center}
   .kline{font-weight:800;line-height:1.14;color:#e7eef6;text-shadow:0 3px 22px rgba(0,0,0,.95);font-size:clamp(24px,3.6vw,46px)}
   .kline.up{opacity:.5}.kline.done{opacity:.7}
   .kline .w{color:#f3f7fb;transition:color .08s}.kline.done .w{color:var(--accent)}.kline .w.sung{color:var(--accent)}
-  .pitch{position:absolute;left:0;right:0;top:0;width:100%;height:var(--pitchH);z-index:2}
+  .pitch{position:absolute;left:0;right:0;top:0;width:100%;height:var(--pitchH);z-index:2;transform:translateZ(0)}
 
   .scoreBadge{position:absolute;top:14px;right:20px;z-index:5;text-align:right;opacity:.5}
   .scoreBadge .n{font:800 clamp(44px,6.5vw,80px) var(--mono);color:var(--gold);text-shadow:0 3px 18px #000;line-height:1}
@@ -674,13 +674,14 @@ function drawLane(t){
     const x1=Math.max(x0,rx1), y=yOf(clampLane(n.midi)), h=18;
     const f=(clampLane(n.midi)-laneLo)/(laneHi-laneLo), bw=Math.max(3,x2-x1);
     let ratio=0; for(const p of players){ const hv=p.hits[idx]; if(hv) ratio=Math.max(ratio,hv/(n.dur*NEED)); } ratio=Math.min(1,ratio);
-    g.shadowColor=pitchColor(n.midi,1); g.shadowBlur=5+f*18;
-    g.fillStyle=pitchColor(n.midi,.9); rr(g,x1,y-h/2,bw,h,6); g.fill(); g.shadowBlur=0;
+    // glow is expensive — only the current note gets it, the rest are flat (keeps the video smooth)
+    if(idx===ai){ g.shadowColor=pitchColor(n.midi,1); g.shadowBlur=12; }
+    g.fillStyle=pitchColor(n.midi,.9); rr(g,x1,y-h/2,bw,h,6); g.fill();
+    if(idx===ai) g.shadowBlur=0;
     if(ratio>0){ const hw=bw*ratio;
-      // sung-correctly portion becomes HOLLOW — cleared to just a glowing outline
+      // sung-correctly portion becomes HOLLOW — cleared to just an outline
       g.save(); g.globalCompositeOperation='destination-out'; rr(g,x1,y-h/2,hw,h,6); g.fill(); g.restore();
-      g.lineWidth=2; g.strokeStyle=pitchColor(n.midi,.95); g.shadowColor=pitchColor(n.midi,1); g.shadowBlur=6;
-      rr(g,x1+1,y-h/2+1,Math.max(1,hw-2),h-2,5); g.stroke(); g.shadowBlur=0;
+      g.lineWidth=2; g.strokeStyle=pitchColor(n.midi,.95); rr(g,x1+1,y-h/2+1,Math.max(1,hw-2),h-2,5); g.stroke();
     }
     if(bw>24){ g.fillStyle='rgba(0,0,0,.7)'; g.textAlign='center'; g.font='bold 10px '+LANEFONT; g.fillText(midiName(n.midi), x1+bw/2, y); g.font='10px '+LANEFONT; }
   }
