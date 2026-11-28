@@ -69,6 +69,7 @@
     border-radius:16px;flex:1 1 auto;min-height:300px;overflow:hidden}
   .stage:fullscreen{border-radius:0;border:none}
   .bg-vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;transform:translateZ(0);will-change:transform;backface-visibility:hidden}
+  .bg-cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;transform:scaleX(-1) translateZ(0)}  /* mirrored selfie */
   /* lightweight animated fallback (no video decode) */
   .bg-grad{position:absolute;inset:0;z-index:0;overflow:hidden;background:radial-gradient(circle at 30% 20%,#0f2236,#070b12 60%)}
   .bg-grad::before,.bg-grad::after{content:'';position:absolute;width:60vmax;height:60vmax;border-radius:50%;filter:blur(50px);opacity:.42;will-change:transform}
@@ -145,6 +146,8 @@
   .btn.ref.on{background:var(--gold);color:#2a1e00;border-color:var(--gold)}
   .ctl{display:flex;align-items:center;gap:7px;color:#cfd8e3;font-size:12.5px}
   .ctl input[type=range]{width:92px;accent-color:var(--accent)}
+  .ctl select{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:8px;padding:7px 8px;font:inherit;font-size:13px}
+  .ctl select option{color:#000}
   .refnote{color:var(--gold);font-size:12.5px}
 
   .resultOverlay{position:absolute;inset:0;z-index:20;display:grid;place-items:center;background:radial-gradient(circle at 50% 35%,rgba(20,26,38,.96),rgba(5,7,10,.98))}
@@ -206,6 +209,7 @@
   <div id="playerPanel" class="hidden">
     <div class="stage" id="stage">
       <video class="bg-vid" id="bgVid" src="/beta/bg_animation/bg_animation.mp4" muted loop playsinline preload="auto"></video>
+      <video class="bg-cam" id="bgCam" style="display:none" autoplay muted playsinline></video>
       <div class="bg-grad" id="bgGrad" style="display:none"></div>
       <div class="bg-dim"></div>
       <div class="songbar"><i id="songbarFill"></i></div>
@@ -231,7 +235,13 @@
         </div>
         <div class="crow2">
           <button class="btn ref" id="refBtn" onclick="toggleReference()">🎧 Hear original</button>
-          <button class="btn ref" id="bgBtn" title="Background: Video / Glow / Dark" onclick="cycleBg()">🎞️ Video</button>
+          <label class="ctl">🎞️ Background
+            <select id="bgSel" onchange="setBg(this.value)">
+              <option value="animation">Animation</option>
+              <option value="webcam">Webcam</option>
+              <option value="glow">Glow</option>
+              <option value="dark">Dark</option>
+            </select></label>
           <label class="ctl">🎙️ Mic <input type="range" id="micVol" min="0" max="1" step="0.01" value="1"></label>
           <label class="ctl" title="Slide until the green trail sits on the note bars">⏱️ Sync <input type="range" id="sync" min="-1" max="1" step="0.01" value="0.2"><span id="syncVal" style="font-family:var(--mono)">+200ms</span></label>
           <span class="refnote" id="refNote"></span>
@@ -396,12 +406,15 @@ async function openSong(s){
   }catch(e){ pitchData={notes:[],offset:0}; lrcWords=[]; cues=[]; }
   computeLaneRange(); resetGameState();
   requestAnimationFrame(()=>{ fitLane(); drawLane(0); });
-  await Promise.race([ Promise.all([whenReady(instrAudio),whenReady(origAudio)]), wait(6000) ]);
+  // fully load backing + original (+ the animation, if that's the background) before starting
+  const needs=[whenReady(instrAudio),whenReady(origAudio)];
+  if(bgMode==='animation') needs.push(whenBgReady());
+  await Promise.race([ Promise.all(needs), wait(20000) ]);
   if(song!==s) return;                                       // user navigated away while loading
   $('loading').classList.remove('show');
   showControls(); startPlay();                               // auto-play once loaded
 }
-function goBack(){ stopAll(); reviewMode=false; $('reviewBar').classList.remove('show'); $('loading').classList.remove('show');
+function goBack(){ stopAll(); stopCam(); reviewMode=false; $('reviewBar').classList.remove('show'); $('loading').classList.remove('show');
   if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});
   $('playerPanel').classList.add('hidden'); $('libraryPanel').classList.remove('hidden');
   $('hdr').innerHTML='iMicobo Sing <span class="beta-tag">beta</span>'; $('backBtn').classList.add('hidden'); syncPairMini(); }
@@ -458,7 +471,7 @@ function songTime(){ const a=referenceMode?origAudio:instrAudio; return a?a.curr
 function togglePlay(){ if(!song) return; kickAudio();
   if(playing){ pausePlay(); return; } if(finished){ restartSong(); return; } startPlay(); }
 function startPlay(){ started=true; finished=false; referenceMode=false; $('resultOverlay').classList.add('hidden');
-  if(bgMode==='video'&&bgReady){ try{ $('bgVid').play().catch(()=>{}); }catch(_){} } instrAudio.play().catch(refreshSoundGate); playing=true; $('playBtn').textContent='⏸';
+  if(bgMode==='animation'&&bgReady){ try{ $('bgVid').play().catch(()=>{}); }catch(_){} } instrAudio.play().catch(refreshSoundGate); playing=true; $('playBtn').textContent='⏸';
   lastT=performance.now()/1000; showControls(); setTimeout(refreshSoundGate,250); loop(); }
 function pausePlay(){ playing=false; $('playBtn').textContent='▶';
   try{ instrAudio.pause(); origAudio.pause(); }catch(_){} cancelAnimationFrame(rafId); rafId=null; showControls(); }
@@ -748,9 +761,9 @@ function toggleFS(){ const el=$('stage');
 document.addEventListener('fullscreenchange',()=>{ const fs=!!document.fullscreenElement; $('fsBtn').textContent=fs?'⤢':'⛶';
   requestAnimationFrame(()=>{ fitLane(); drawLane(songTime()-(pitchData.offset||0)-LAT); }); showControls(); });
 
-/* background mode: Video (default) → Glow (cheap animated gradient) → Dark (plain). Persisted per screen. */
-let bgMode = (()=>{ try{ return localStorage.getItem('imicobo.beta.bg')||'video'; }catch(_){ return 'video'; } })();
-let bgReady=false, bgSafety=null;
+/* background mode: Animation (default) | Webcam | Glow (cheap animated gradient) | Dark. Persisted per screen. */
+let bgMode = (()=>{ try{ let m=localStorage.getItem('imicobo.beta.bg')||'animation'; if(m==='video') m='animation'; return m; }catch(_){ return 'animation'; } })();
+let bgReady=false, bgSafety=null, camStream=null;
 function bufferedAhead(v,secs){ try{ for(let i=0;i<v.buffered.length;i++){ if(v.buffered.start(i)<=0.35 && v.buffered.end(i)>=secs) return true; } }catch(_){} return v.readyState>=4; }
 function videoReadyCheck(){ const v=$('bgVid'); if(bgReady||!v) return; if(bufferedAhead(v,8)){ bgReady=true; applyBg(); } }
 function initBgVideo(){ const v=$('bgVid'); if(!v) return;
@@ -760,14 +773,27 @@ function initBgVideo(){ const v=$('bgVid'); if(!v) return;
   try{ v.load(); }catch(_){}
   clearTimeout(bgSafety); bgSafety=setTimeout(()=>{ bgReady=true; applyBg(); },12000);   // show it anyway if events never fire
 }
-function applyBg(){ const v=$('bgVid'), gr=$('bgGrad'), btn=$('bgBtn'); if(!v||!gr) return;
-  if(bgMode==='video' && bgReady){ v.style.display=''; gr.style.display='none'; try{ v.play().catch(()=>{}); }catch(_){} }
-  else if(bgMode==='video'){ v.style.display='none'; try{ v.pause(); }catch(_){} gr.style.display=''; }  // buffering → glow placeholder
-  else { try{ v.pause(); }catch(_){} v.style.display='none'; gr.style.display = bgMode==='glow' ? '' : 'none'; }
-  if(btn) btn.textContent = '🎞️ '+(bgMode==='video'?'Video':bgMode==='glow'?'Glow':'Dark');
+function whenBgReady(){ return new Promise(res=>{ if(bgReady) return res(); const iv=setInterval(()=>{ if(bgReady){ clearInterval(iv); res(); } },150); }); }
+async function startCam(){ if(camStream) return true;
+  try{ camStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720}},audio:false});
+    const c=$('bgCam'); c.srcObject=camStream; await c.play().catch(()=>{}); return true; }catch(e){ return false; } }
+function stopCam(){ if(camStream){ try{ camStream.getTracks().forEach(t=>t.stop()); }catch(_){} camStream=null; } try{ $('bgCam').srcObject=null; }catch(_){} }
+function applyBg(){ const v=$('bgVid'), gr=$('bgGrad'), cam=$('bgCam'), sel=$('bgSel'); if(!v||!gr) return;
+  if(sel) sel.value=bgMode;
+  if(bgMode!=='webcam'){ if(cam) cam.style.display='none'; stopCam(); }
+  if(bgMode==='animation'){
+    if(bgReady){ v.style.display=''; gr.style.display='none'; try{ v.play().catch(()=>{}); }catch(_){} }
+    else { v.style.display='none'; try{ v.pause(); }catch(_){} gr.style.display=''; }   // buffering → glow placeholder
+    return;
+  }
+  try{ v.pause(); }catch(_){} v.style.display='none';
+  if(bgMode==='glow'){ gr.style.display=''; }
+  else if(bgMode==='dark'){ gr.style.display='none'; }
+  else if(bgMode==='webcam'){ gr.style.display='';     // glow while the camera warms up / asks permission
+    startCam().then(ok=>{ if(bgMode!=='webcam') return; if(ok){ cam.style.display=''; gr.style.display='none'; } else { setBg('glow'); } });
+  }
 }
-function cycleBg(){ bgMode = bgMode==='video'?'glow':bgMode==='glow'?'dark':'video';
-  try{ localStorage.setItem('imicobo.beta.bg',bgMode); }catch(_){} applyBg(); showControls(); }
+function setBg(m){ bgMode=m; try{ localStorage.setItem('imicobo.beta.bg',m); }catch(_){} applyBg(); showControls(); }
 
 let ctlTimer=null;
 function syncPairMini(){ const pm=$('pairMini'); if(!pm) return;
@@ -807,7 +833,7 @@ function detectPitch(buf,rate){ let rms=0; for(let i=0;i<buf.length;i++) rms+=bu
 const hzToMidi=hz=>69+12*Math.log2(hz/440);
 
 function kickAudio(){ if(actx&&actx.state!=='running') actx.resume().catch(()=>{}); players.forEach(p=>{ if(p.micEl&&p.micEl.paused) p.micEl.play().catch(()=>{}); });
-  if(bgMode==='video'&&bgReady){ try{ $('bgVid').play().catch(()=>{}); }catch(_){} } [instrAudio,origAudio].forEach(a=>{ if(a&&!a.paused) a.play().catch(()=>{}); }); setTimeout(refreshSoundGate,150); }
+  if(bgMode==='animation'&&bgReady){ try{ $('bgVid').play().catch(()=>{}); }catch(_){} } [instrAudio,origAudio].forEach(a=>{ if(a&&!a.paused) a.play().catch(()=>{}); }); setTimeout(refreshSoundGate,150); }
 function soundBlocked(){ return (actx&&actx.state==='suspended')||players.some(p=>p.micEl&&p.micEl.paused)||(playing&&instrAudio&&instrAudio.paused&&!referenceMode); }
 function refreshSoundGate(){ const g=$('soundGate'); if(g) g.classList.toggle('show',soundBlocked()); }
 ['click','touchstart','keydown','pointerdown'].forEach(ev=>document.addEventListener(ev,kickAudio,{passive:true}));
