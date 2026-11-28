@@ -48,6 +48,14 @@
   .meter{height:12px;background:#080a0e;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:14px 0}
   .meter i{display:block;height:100%;width:0;background:var(--pc);transition:width .06s linear}
   .state{color:var(--dim);font-size:14px;margin-top:6px}.state b{color:var(--ok)}
+  /* voice effect + volume */
+  .voice{margin-top:16px;text-align:left}
+  .vlabel{color:var(--dim);font-size:12px;letter-spacing:1px;text-transform:uppercase;margin:0 2px 7px}
+  .presets{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+  .pset{margin:0;padding:10px 4px;font:600 13px inherit;border-radius:11px;background:#0a0d12;border:2px solid var(--line);color:var(--ink)}
+  .pset.sel{border-color:var(--pc);color:var(--pc);background:rgba(255,255,255,.04)}
+  .vol{display:flex;align-items:center;gap:10px;margin:16px 2px 2px;color:var(--dim);font-size:13px}
+  .vol input[type=range]{flex:1;accent-color:var(--pc);height:6px}
   .tag{display:inline-block;font-size:10px;letter-spacing:1.5px;text-transform:uppercase;color:#06231f;background:var(--accent);border-radius:999px;padding:2px 8px;font-weight:800;margin-left:6px}
 </style>
 </head>
@@ -72,6 +80,11 @@
       <div class="singas" id="singAs"></div>
       <div class="note off" id="note">—</div>
       <div class="meter"><i id="meter"></i></div>
+      <div class="voice">
+        <div class="vlabel">Voice effect</div>
+        <div class="presets" id="presets"></div>
+        <label class="vol">🔊 Volume <input type="range" id="vol" min="0.5" max="4" step="0.05" value="1.8"></label>
+      </div>
       <div class="state" id="state">Connecting…</div>
       <button class="ghost" onclick="leave()">Leave</button>
     </div>
@@ -112,13 +125,40 @@ function pickChar(id){ const c=CHARS.find(x=>x.id===id); if(!c) return; sel=c;
 function applyAccent(){ document.documentElement.style.setProperty('--pc',sel.color); }
 function nameVal(){ return ($('name').value.trim()||sel.name); }
 
-applyAccent(); renderChars(); $('name').value=sel.name;
-$('name').addEventListener('input',()=>{ nameEdited=true; });
-$('code').addEventListener('input',e=>{ e.target.value=e.target.value.replace(/\D/g,'').slice(0,6); });
-const q=new URLSearchParams(location.search).get('c'); if(q) $('code').value=q.replace(/\D/g,'').slice(0,6);
-
 let pc=null, dc=null, stream=null, code=null, micID=null, muted=false;
 let ac=null, an=null, buf=null, hist=[], sendTimer=null, meterRAF=null;
+let rawSrc=null, dryGain=null, wetGain=null, conv=null, master=null, comp=null, dest=null, outStream=null;
+
+/* ---- voice presets (synthetic reverb, no external files) + boostable volume ---- */
+const PRESETS={
+  clean:   {label:'Clean',    wet:0.00, sec:0.30, decay:2.0},
+  karaoke: {label:'Karaoke',  wet:0.24, sec:1.10, decay:2.2},
+  bigroom: {label:'Big Room', wet:0.34, sec:1.90, decay:2.6},
+  concert: {label:'Concert',  wet:0.48, sec:3.00, decay:3.2},
+};
+let curPreset='karaoke', VOL=1.8;
+function makeIR(ac,seconds,decay){ const rate=ac.sampleRate, len=Math.max(1,Math.floor(rate*seconds)), ir=ac.createBuffer(2,len,rate);
+  for(let ch=0;ch<2;ch++){ const d=ir.getChannelData(ch); for(let i=0;i<len;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/len,decay); } return ir; }
+function renderPresets(){ const el=$('presets'); if(!el) return;
+  el.innerHTML=Object.keys(PRESETS).map(k=>`<button type="button" class="pset${k===curPreset?' sel':''}" onclick="applyPreset('${k}')">${PRESETS[k].label}</button>`).join(''); }
+function applyPreset(k){ if(!PRESETS[k]) return; curPreset=k; renderPresets();
+  if(ac&&wetGain&&conv){ const p=PRESETS[k]; wetGain.gain.value=p.wet; try{ conv.buffer=makeIR(ac,p.sec,p.decay); }catch(_){} } }
+
+/* raw mic → (dry + reverb) → master gain → limiter → WebRTC. Pitch stays on the RAW signal. */
+function buildAudioGraph(ms){
+  ac=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+  rawSrc=ac.createMediaStreamSource(ms);
+  an=ac.createAnalyser(); an.fftSize=2048; an.smoothingTimeConstant=0; buf=new Float32Array(an.fftSize); rawSrc.connect(an);  // pitch/meter tap (clean)
+  dryGain=ac.createGain(); dryGain.gain.value=1;
+  conv=ac.createConvolver(); wetGain=ac.createGain(); wetGain.gain.value=PRESETS[curPreset].wet;
+  rawSrc.connect(dryGain); rawSrc.connect(conv); conv.connect(wetGain);
+  master=ac.createGain(); master.gain.value=VOL; dryGain.connect(master); wetGain.connect(master);
+  comp=ac.createDynamicsCompressor();                 // gentle limiter so the boosted signal doesn't clip harshly
+  comp.threshold.value=-10; comp.knee.value=20; comp.ratio.value=8; comp.attack.value=0.003; comp.release.value=0.25;
+  master.connect(comp);
+  dest=ac.createMediaStreamDestination(); comp.connect(dest); outStream=dest.stream;
+  applyPreset(curPreset);
+}
 
 /* tell the screen which character/name/colour this phone is (sent on data-channel open) */
 function sendMeta(){ if(dc&&dc.readyState==='open'){ try{ dc.send(JSON.stringify({t:'meta',char:sel.id,name:nameVal(),color:sel.color})); }catch(_){} } }
@@ -134,8 +174,9 @@ async function join(){
     micID=j.mic;
     stream=await navigator.mediaDevices.getUserMedia({audio:{
       echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1, sampleRate:48000 }});
+    buildAudioGraph(stream);                     // apply the chosen effect + volume to what we send
     pc=new RTCPeerConnection(CFG);
-    stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+    outStream.getTracks().forEach(t=>pc.addTrack(t,outStream));   // send the PROCESSED voice
     dc=pc.createDataChannel('pitch');           // phone → screen: character meta, then the detected note
     dc.onopen=()=>{ $('state').innerHTML='You are <b>live</b> — sing!'; sendMeta(); };
     pc.onconnectionstatechange=()=>{ const s=pc.connectionState;
@@ -159,13 +200,9 @@ async function join(){
   }catch(e){ $('err').textContent='Could not reach the screen. Check the code and your connection.'; $('joinBtn').disabled=false; $('form').classList.remove('hide'); $('live').classList.remove('show'); }
 }
 
-/* ---- local pitch detection on the RAW mic (ONE AudioContext for pitch + meter) ---- */
+/* ---- local pitch detection on the RAW mic (analyser built in buildAudioGraph) ---- */
 function startAudioAnalysis(){
-  try{
-    ac=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
-    const src=ac.createMediaStreamSource(stream); an=ac.createAnalyser(); an.fftSize=2048; an.smoothingTimeConstant=0;
-    buf=new Float32Array(an.fftSize); src.connect(an);
-  }catch(e){ return; }
+  if(!an||!ac) return; if(ac.state!=='running') ac.resume().catch(()=>{});
   let floor=0.012, voiced=0;
   sendTimer=setInterval(()=>{
     if(!an) return; an.getFloatTimeDomainData(buf);
@@ -218,6 +255,13 @@ function toggleMute(){ muted=!muted; if(stream) stream.getAudioTracks().forEach(
 async function leave(){ if(code&&micID){ try{ await fetch(`/cancel?code=${code}&mic=${micID}`,{method:'POST'}); }catch(_){} }
   try{ pc&&pc.close(); }catch(_){} if(stream) stream.getTracks().forEach(t=>t.stop());
   if(sendTimer) clearInterval(sendTimer); if(meterRAF) cancelAnimationFrame(meterRAF); location.reload(); }
+
+/* ---- init (after all declarations so nothing is read before it exists) ---- */
+applyAccent(); renderChars(); renderPresets(); $('name').value=sel.name;
+$('name').addEventListener('input',()=>{ nameEdited=true; });
+$('vol').addEventListener('input',e=>{ VOL=+e.target.value; if(master) master.gain.value=VOL; });
+$('code').addEventListener('input',e=>{ e.target.value=e.target.value.replace(/\D/g,'').slice(0,6); });
+const q=new URLSearchParams(location.search).get('c'); if(q) $('code').value=q.replace(/\D/g,'').slice(0,6);
 </script>
 </body>
 </html>
