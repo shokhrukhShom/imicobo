@@ -223,7 +223,7 @@
         </div>
         <div class="crow2">
           <button class="btn ref" id="refBtn" onclick="toggleReference()">🎧 Hear original</button>
-          <label class="ctl">🎙️ Mic <input type="range" id="micVol" min="0" max="1" step="0.01" value="0.85"></label>
+          <label class="ctl">🎙️ Mic <input type="range" id="micVol" min="0" max="1" step="0.01" value="1"></label>
           <label class="ctl" title="Slide until the green trail sits on the note bars">⏱️ Sync <input type="range" id="sync" min="-1" max="1" step="0.01" value="0.2"><span id="syncVal" style="font-family:var(--mono)">+200ms</span></label>
           <span class="refnote" id="refNote"></span>
         </div>
@@ -377,6 +377,7 @@ async function openSong(s){
   try{ $('bgVid').play().catch(()=>{}); }catch(_){}
   instrAudio=new Audio(s.instrument); origAudio=new Audio(s.original); instrAudio.preload=origAudio.preload='auto';
   instrAudio.addEventListener('ended',onSongEnded);
+  origAudio.addEventListener('ended',()=>{ if(referenceMode) finishSong(); });   // end even if finishing in sing-along
   instrAudio.addEventListener('loadedmetadata',()=>{ $('seek').max=instrAudio.duration||0; updateTime(); });
   const bust='?t='+Date.now();
   try{
@@ -466,7 +467,7 @@ function toggleReference(){
   $('refBtn').classList.toggle('on',referenceMode); $('refBtn').textContent=referenceMode?'🎤 Back to karaoke':'🎧 Hear original';
   $('refNote').textContent=referenceMode?'Loading original…':'';
   to.currentTime=t; let done=false;
-  const go=()=>{ if(done) return; done=true; if(referenceMode){ to.play().catch(()=>{}); $('refNote').textContent='Reference — scoring paused'; } else if(playing){ to.play().catch(()=>{}); } };
+  const go=()=>{ if(done) return; done=true; if(referenceMode){ to.play().catch(()=>{}); $('refNote').textContent='Singing with the original — still scored'; } else if(playing){ to.play().catch(()=>{}); } };
   to.addEventListener('seeked',go,{once:true}); setTimeout(go,350);
 }
 
@@ -487,7 +488,7 @@ function loop(){
   const act=ai>=0?ns[ai]:null; let anyGood=false;
   for(const p of players){ if(!p.live) continue; readPlayerPitch(p);
     const good=act&&p.curMidi!=null&&semitoneDiff(p.curMidi,act.midi)<=TOL; if(good) anyGood=true;
-    if(playing&&!referenceMode&&act&&p.curMidi!=null&&t>=act.t+0.08){
+    if(playing&&act&&p.curMidi!=null&&t>=act.t+0.08){
       const q=Math.max(0,1-semitoneDiff(p.curMidi,act.midi)/TOL);
       if(q>0){ p.hits[ai]=Math.min(act.dur,(p.hits[ai]||0)+q*dt); p.score+=q*120*dt; p.combo+=(q>0.5?1:0); p.bestCombo=Math.max(p.bestCombo,p.combo); }
       else p.combo=0;
@@ -495,8 +496,8 @@ function loop(){
     if(p.curMidi!=null){ const ref=act?act.midi:(laneLo+laneHi)/2; const g2=act&&semitoneDiff(p.curMidi,act.midi)<=TOL;
       p.trail.push({t,midi:clampLane(g2?act.midi:foldNear(p.curMidi,ref)),good:g2}); }
   }
-  if(playing&&!referenceMode&&anyGood) floatEmoji();
-  if(playing&&!referenceMode) renderScoreboardValues();
+  if(playing&&anyGood) floatEmoji();
+  if(playing) renderScoreboardValues();
   updateCue(t); updateLyrics(t); gradeLines(t); updateTime(); drawLane(t);
 }
 function semitoneDiff(a,b){ let d=Math.abs(a-b)%12; return Math.min(d,12-d); }
@@ -534,7 +535,7 @@ function updateCue(t){ let num=0; if(playing&&!referenceMode){ for(const c of cu
 
 /* grade each lyric line as it finishes → pop a label (solo) + remember for the review strip */
 function gradeLines(t){
-  if(!playing||referenceMode) return;
+  if(!playing) return;
   for(const p of players){ if(!p.live) continue;
     for(let i=0;i<lrcWords.length;i++){ if(i in p.lineScores) continue; const l=lrcWords[i];
       if(l.end<=t){ const r=lineAccuracy(l,p); p.lineScores[i]=r; if(r!=null) popLine(r,p); } } }
