@@ -8,7 +8,8 @@
 <meta name="theme-color" content="#0a0c10">
 <style>
   :root{--bg:#0a0c10;--panel:#141922;--panel2:#1b2230;--line:#2a3340;--ink:#e8eef5;--dim:#8593a5;
-    --accent:#5eead4;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--mono:ui-monospace,Menlo,monospace}
+    --accent:#5eead4;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--mono:ui-monospace,Menlo,monospace;
+    --pc:#4ade80}   /* --pc = the chosen character's colour */
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);
     font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:grid;place-items:center;padding:26px;-webkit-tap-highlight-color:transparent}
@@ -16,21 +17,36 @@
   .brand{font-size:13px;letter-spacing:3px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}
   h1{font-size:25px;font-weight:650;margin:0 0 6px}
   .sub{color:var(--dim);font-size:14px;margin:0 0 22px}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:26px 22px}
-  label{display:block;text-align:left;color:var(--dim);font-size:13px;margin:12px 2px 6px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px 20px}
+  label{display:block;text-align:left;color:var(--dim);font-size:13px;margin:14px 2px 6px}
   input[type=text]{width:100%;background:#0a0d12;color:var(--ink);border:1px solid var(--line);border-radius:11px;padding:13px;font:600 20px var(--mono);letter-spacing:4px;text-align:center}
   input.name{font:600 15px inherit;letter-spacing:0}
-  button{width:100%;margin-top:16px;font:600 16px inherit;border:none;border-radius:12px;padding:14px;cursor:pointer;background:var(--accent);color:#06231f}
+  input.name:focus{outline:none;border-color:var(--pc)}
+  button{width:100%;margin-top:16px;font:600 16px inherit;border:none;border-radius:12px;padding:14px;cursor:pointer;background:var(--pc);color:#05140d}
   button:disabled{opacity:.4}
   button.ghost{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
   .err{color:var(--warn);font-size:13.5px;margin-top:12px;min-height:18px}
   .live{display:none}.live.show{display:block}.form.hide{display:none}
-  .mic-ring{width:150px;height:150px;border-radius:50%;margin:8px auto 10px;display:grid;place-items:center;background:rgba(94,234,212,.15);font-size:58px;cursor:pointer;user-select:none;transition:.15s}
-  .mic-ring.muted{background:rgba(130,140,160,.18)}
-  .note{font:800 34px var(--mono);color:var(--accent);min-height:42px;margin:4px 0}
+  /* character picker */
+  .pick-lbl{display:block;text-align:left;color:var(--dim);font-size:13px;margin:2px 2px 8px}
+  .chars{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .cbtn{background:#0a0d12;border:2px solid var(--line);border-radius:14px;padding:9px 4px 7px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;transition:.12s}
+  .cbtn img{width:48px;height:48px;object-fit:contain;pointer-events:none}
+  .cbtn .cemoji{font-size:34px;line-height:48px;display:none}
+  .cbtn .cn{font-size:11px;color:var(--dim)}
+  .cbtn.sel{border-color:var(--pc);background:rgba(255,255,255,.04)}
+  .cbtn.sel .cn{color:var(--pc);font-weight:800}
+  /* live */
+  .mic-ring{width:150px;height:150px;border-radius:50%;margin:8px auto 10px;display:grid;place-items:center;overflow:hidden;
+    background:color-mix(in srgb,var(--pc) 20%,transparent);border:3px solid var(--pc);cursor:pointer;user-select:none;transition:.15s}
+  .mic-ring img{width:118px;height:118px;object-fit:contain}
+  .mic-ring .remoji{font-size:58px;display:none}
+  .mic-ring.muted{background:rgba(130,140,160,.18);border-color:var(--dim);opacity:.6}
+  .singas{font-size:14px;color:var(--pc);font-weight:700;margin:2px 0 2px}
+  .note{font:800 34px var(--mono);color:var(--pc);min-height:42px;margin:4px 0}
   .note.off{color:var(--dim)}
   .meter{height:12px;background:#080a0e;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:14px 0}
-  .meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),#22d3ee);transition:width .06s linear}
+  .meter i{display:block;height:100%;width:0;background:var(--pc);transition:width .06s linear}
   .state{color:var(--dim);font-size:14px;margin-top:6px}.state b{color:var(--ok)}
   .tag{display:inline-block;font-size:10px;letter-spacing:1.5px;text-transform:uppercase;color:#06231f;background:var(--accent);border-radius:999px;padding:2px 8px;font-weight:800;margin-left:6px}
 </style>
@@ -42,15 +58,18 @@
   <p class="sub">This device becomes the microphone — it listens and sends your notes to the screen.</p>
   <div class="card">
     <div class="form" id="form">
+      <span class="pick-lbl">Pick your character</span>
+      <div class="chars" id="chars"></div>
       <label for="code">Code shown on the screen</label>
       <input type="text" id="code" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
-      <label for="name">Your name (optional)</label>
+      <label for="name">Your name</label>
       <input type="text" id="name" class="name" placeholder="e.g. Alex" maxlength="24" autocomplete="off">
       <button id="joinBtn" onclick="join()">Start singing</button>
       <div class="err" id="err"></div>
     </div>
     <div class="live" id="live">
-      <div class="mic-ring" id="ring" onclick="toggleMute()">🎤</div>
+      <div class="mic-ring" id="ring" onclick="toggleMute()"><img id="ringImg" alt=""><span class="remoji" id="ringEmoji">🎤</span></div>
+      <div class="singas" id="singAs"></div>
       <div class="note off" id="note">—</div>
       <div class="meter"><i id="meter"></i></div>
       <div class="state" id="state">Connecting…</div>
@@ -61,17 +80,54 @@
 <script>
 const CFG={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
 const $=id=>document.getElementById(id);
+
+/* ---- characters (each with its own colour; filenames match the uploaded art) ---- */
+const CHARS=[
+  {id:'dila',name:'Dila',color:'#4ade80',kind:'crocodile',still:['Dila-still.png']},
+  {id:'ello',name:'Ello',color:'#eef2f6',kind:'elephant', still:['Ello-stil.png','Ello-still.png']},
+  {id:'melo',name:'Melo',color:'#fcd34d',kind:'elephant', still:['Mello-still.png','Melo-still.png']},
+  {id:'roco',name:'Roco',color:'#38bdf8',kind:'raccoon',  still:['Roco-still.png']},
+  {id:'popo',name:'Popo',color:'#9aa6b2',kind:'hippo',    still:['Popo-still.png']},
+  {id:'gira',name:'Gira',color:'#f87171',kind:'giraffe',  still:['Gira-still.png']},
+];
+const EMOJI={dila:'🐊',ello:'🐘',melo:'🐘',roco:'🦝',popo:'🦛',gira:'🦒'};
+let sel=CHARS[Math.floor(Math.random()*CHARS.length)];   // random default so phones tend to differ
+let nameEdited=false;
+
+function charPath(c){ return '/beta/character/'+c.still[0]; }
+function imgFallback(img){ const c=CHARS.find(x=>x.id===img.dataset.id); if(!c) return;
+  const n=(+img.dataset.a||0)+1; if(n<c.still.length){ img.dataset.a=n; img.src='/beta/character/'+c.still[n]; }
+  else { img.style.display='none'; const em=img.parentNode.querySelector('.cemoji'); if(em) em.style.display='block'; } }
+function renderChars(){
+  $('chars').innerHTML=CHARS.map(c=>`
+    <div class="cbtn${c.id===sel.id?' sel':''}" ${c.id===sel.id?`style="--pc:${c.color}"`:''} onclick="pickChar('${c.id}')">
+      <img data-id="${c.id}" src="${charPath(c)}" alt="${c.name}" onerror="imgFallback(this)">
+      <span class="cemoji">${EMOJI[c.id]||'🎤'}</span>
+      <span class="cn">${c.name}</span>
+    </div>`).join('');
+}
+function pickChar(id){ const c=CHARS.find(x=>x.id===id); if(!c) return; sel=c;
+  document.documentElement.style.setProperty('--pc',sel.color); renderChars();
+  if(!nameEdited) $('name').value=sel.name; sendMeta(); }
+function applyAccent(){ document.documentElement.style.setProperty('--pc',sel.color); }
+function nameVal(){ return ($('name').value.trim()||sel.name); }
+
+applyAccent(); renderChars(); $('name').value=sel.name;
+$('name').addEventListener('input',()=>{ nameEdited=true; });
+$('code').addEventListener('input',e=>{ e.target.value=e.target.value.replace(/\D/g,'').slice(0,6); });
+const q=new URLSearchParams(location.search).get('c'); if(q) $('code').value=q.replace(/\D/g,'').slice(0,6);
+
 let pc=null, dc=null, stream=null, code=null, micID=null, muted=false;
 let ac=null, an=null, buf=null, hist=[], sendTimer=null, meterRAF=null;
 
-$('code').addEventListener('input',e=>{ e.target.value=e.target.value.replace(/\D/g,'').slice(0,6); });
-const q=new URLSearchParams(location.search).get('c'); if(q) $('code').value=q.replace(/\D/g,'').slice(0,6);
+/* tell the screen which character/name/colour this phone is (sent on data-channel open) */
+function sendMeta(){ if(dc&&dc.readyState==='open'){ try{ dc.send(JSON.stringify({t:'meta',char:sel.id,name:nameVal(),color:sel.color})); }catch(_){} } }
 
 async function join(){
   code=$('code').value.trim();
   if(code.length<4){ $('err').textContent='Enter the code from the screen.'; return; }
   $('joinBtn').disabled=true; $('err').textContent='';
-  const name=encodeURIComponent($('name').value.trim());
+  const name=encodeURIComponent(nameVal());
   try{
     const j=await (await fetch(`/join?code=${code}&name=${name}`,{method:'POST'})).json();
     if(!j.mic){ $('err').textContent=j.error||"That code isn't valid."; $('joinBtn').disabled=false; return; }
@@ -80,13 +136,18 @@ async function join(){
       echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1, sampleRate:48000 }});
     pc=new RTCPeerConnection(CFG);
     stream.getTracks().forEach(t=>pc.addTrack(t,stream));
-    dc=pc.createDataChannel('pitch');           // phone → screen: the detected note
-    dc.onopen=()=>{ $('state').innerHTML='You are <b>live</b> — sing!'; };
+    dc=pc.createDataChannel('pitch');           // phone → screen: character meta, then the detected note
+    dc.onopen=()=>{ $('state').innerHTML='You are <b>live</b> — sing!'; sendMeta(); };
     pc.onconnectionstatechange=()=>{ const s=pc.connectionState;
       if(s==='connected'){ startAudioAnalysis(); }
       else if(s==='failed'){ $('state').textContent='Connection failed — try again.'; }
       else if(s==='disconnected'){ $('state').textContent='Reconnecting…'; } };
+    // live view themed to the character
     $('form').classList.add('hide'); $('live').classList.add('show'); $('title').textContent='Microphone';
+    $('singAs').textContent='Singing as '+nameVal();
+    const ri=$('ringImg'); ri.style.display=''; ri.dataset.id=sel.id; ri.dataset.a='0';
+    ri.onerror=()=>{ imgFallback(ri); if(ri.style.display==='none') $('ringEmoji').style.display='block'; };
+    ri.src=charPath(sel);
     const offer=await pc.createOffer(); offer.sdp=tuneOpus(offer.sdp); await pc.setLocalDescription(offer);
     try{ const snd=pc.getSenders().find(s=>s.track&&s.track.kind==='audio');   // prioritize the voice (matches /mic.html)
       if(snd){ const pr=snd.getParameters(); if(!pr.encodings||!pr.encodings.length) pr.encodings=[{}];
@@ -105,29 +166,24 @@ function startAudioAnalysis(){
     const src=ac.createMediaStreamSource(stream); an=ac.createAnalyser(); an.fftSize=2048; an.smoothingTimeConstant=0;
     buf=new Float32Array(an.fftSize); src.connect(an);
   }catch(e){ return; }
-  // pitch: light detector, ~16/sec — won't starve the audio pipeline.
-  // Gate: only react to singing that's clearly LOUDER than the room, and require
-  // it to hold for a couple of frames so brief blips / background don't trigger.
   let floor=0.012, voiced=0;
   sendTimer=setInterval(()=>{
     if(!an) return; an.getFloatTimeDomainData(buf);
     let rms=0; for(let i=0;i<buf.length;i++) rms+=buf[i]*buf[i]; rms=Math.sqrt(rms/buf.length);
     const singing = voiced>=2;
-    if(rms < floor) floor = rms*0.5+floor*0.5;            // follow a quieter room fast
-    else if(!singing) floor = floor*0.99 + rms*0.01;      // learn the room ONLY when not singing
-    // (floor is frozen while you sing, so a long held note never gates itself out)
-    const strong = rms > Math.max(0.016, floor*3.2);      // a bit more sensitive than before
+    if(rms < floor) floor = rms*0.5+floor*0.5;
+    else if(!singing) floor = floor*0.99 + rms*0.01;
+    const strong = rms > Math.max(0.016, floor*3.2);
     let hz = strong ? detectPitchFast(buf,ac.sampleRate) : -1;
-    if(strong && hz>0) voiced = Math.min(voiced+2, 12); else voiced = Math.max(voiced-1, 0);  // longer hold
+    if(strong && hz>0) voiced = Math.min(voiced+2, 12); else voiced = Math.max(voiced-1, 0);
     let out=-1;
-    if(voiced>=3 && hz>0 && !muted){                      // sustained, real singing
+    if(voiced>=3 && hz>0 && !muted){
       hist.push(hz); if(hist.length>5) hist.shift(); const s=[...hist].sort((a,b)=>a-b); out=s[s.length>>1];
     } else hist.length=0;
     const n=$('note');
     if(out>0){ n.textContent=noteName(out); n.classList.remove('off'); } else { n.textContent='—'; n.classList.add('off'); }
     if(dc&&dc.readyState==='open') dc.send(String(out>0?out:-1));
   }, 60);
-  // meter reuses the SAME analyser (no second AudioContext)
   const md=new Uint8Array(an.frequencyBinCount), bar=$('meter');
   (function draw(){ if(!an) return; an.getByteFrequencyData(md); let s=0; for(const v of md) s+=v;
     bar.style.width=Math.min(100,(s/md.length)*1.6)+'%'; meterRAF=requestAnimationFrame(draw); })();
@@ -158,7 +214,7 @@ function iceDone(pc){ return new Promise(res=>{ if(pc.iceGatheringState==='compl
   pc.addEventListener('icegatheringstatechange',c); setTimeout(res,3000); }); }
 
 function toggleMute(){ muted=!muted; if(stream) stream.getAudioTracks().forEach(t=>t.enabled=!muted);
-  $('ring').classList.toggle('muted',muted); $('ring').textContent=muted?'🔇':'🎤'; }
+  $('ring').classList.toggle('muted',muted); }
 async function leave(){ if(code&&micID){ try{ await fetch(`/cancel?code=${code}&mic=${micID}`,{method:'POST'}); }catch(_){} }
   try{ pc&&pc.close(); }catch(_){} if(stream) stream.getTracks().forEach(t=>t.stop());
   if(sendTimer) clearInterval(sendTimer); if(meterRAF) cancelAnimationFrame(meterRAF); location.reload(); }

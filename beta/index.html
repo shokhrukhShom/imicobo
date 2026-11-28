@@ -264,7 +264,7 @@ let players=[], pkey=0, everConnected=false;
 function anyLive(){ return players.some(p=>p.live); }
 function getPlayer(id){ return players.find(p=>p.id===id); }
 function makePlayer(id,name){ const slot=pkey++;
-  return { id, key:'pk'+slot, name:name||('Singer '+(slot+1)), color:PCOLORS[slot%PCOLORS.length], live:false,
+  return { id, key:'pk'+slot, name:name||('Singer '+(slot+1)), color:PCOLORS[slot%PCOLORS.length], charId:'dila', sprites:null, live:false,
     pc:null, micEl:null, stream:null, analyser:null, pitchBuf:null, _src:null,
     dcHz:-1, dcAt:0, usingDC:false,
     pitchHist:[], curMidi:null, trail:[], dilaY:null,
@@ -299,8 +299,10 @@ async function connectMic(id,name){
   const pc=new RTCPeerConnection(CFG); p.pc=pc;
   pc.ontrack=e=>attachSinger(p,e.streams[0]);
   pc.onconnectionstatechange=()=>{ const st=pc.connectionState; if(st==='connected'){ p.live=true; onConnected(p); } else if(st==='failed'){ dropPlayer(id); } };
-  // phone-side pitch: read the note numbers this phone sends over its data channel
-  pc.ondatachannel=e=>{ e.channel.onmessage=ev=>{ const hz=parseFloat(ev.data); if(!isNaN(hz)){ p.dcHz=hz; p.dcAt=performance.now(); p.usingDC=true; } }; };
+  // phone-side data channel: a one-time character/name meta, then note numbers
+  pc.ondatachannel=e=>{ e.channel.onmessage=ev=>{ const d=ev.data;
+    if(typeof d==='string' && d.charCodeAt(0)===123){ try{ const m=JSON.parse(d); if(m&&m.t==='meta'){ applyMeta(p,m); return; } }catch(_){} }
+    const hz=parseFloat(d); if(!isNaN(hz)){ p.dcHz=hz; p.dcAt=performance.now(); p.usingDC=true; } }; };
   try{
     const d=await (await fetch(`/offer?code=${myCode}&mic=${id}`)).json(); if(!d.sdp){ dropPlayer(id); return; }
     await pc.setRemoteDescription(JSON.parse(d.sdp));
@@ -321,6 +323,12 @@ function iceDone(pc){ return new Promise(res=>{ if(pc.iceGatheringState==='compl
   pc.addEventListener('icegatheringstatechange',c); setTimeout(res,4000); }); }
 
 function onConnected(p){ everConnected=true; closePair(); renderScoreboard(); renderPairedList(); updateMicWarn(); }
+function applyMeta(p,m){                 // the phone told us its character / name / colour
+  if(m.char && CHARS[m.char]){ p.charId=m.char; p.sprites=spriteFor(m.char); p.color=CHARS[m.char].color; }
+  if(m.color) p.color=m.color;
+  if(m.name) p.name=String(m.name).slice(0,24);
+  renderScoreboard(); renderPairedList();
+}
 function setConnChip(){ const c=$('chip'); if(!c) return; const n=players.filter(p=>p.live).length;
   c.classList.toggle('off',n===0);
   $('chipText').textContent = n===0 ? 'No phone connected' : (n===1 ? (players.find(p=>p.live).name+' connected') : (n+' singers connected'));
@@ -603,8 +611,21 @@ function buildMultiResults(){
 }
 
 /* ============================ PITCH TRACK ============================ */
-const dilaJump=new Image(); dilaJump.src='/beta/character/Dila-jump.png';     // jumping croc (singing)
-const dilaStill=new Image(); dilaStill.src='/beta/character/Dila-still.png';  // standing croc (idle)
+/* ---- character art (filenames match the uploaded set, incl. its spelling quirks) ---- */
+const CHARS={
+  dila:{name:'Dila',color:'#4ade80',jump:['Dila-jump.png'],            still:['Dila-still.png']},
+  ello:{name:'Ello',color:'#eef2f6',jump:['Ello-jump.png'],            still:['Ello-stil.png','Ello-still.png']},
+  melo:{name:'Melo',color:'#fcd34d',jump:['Melo-jump.png','Mello-jump.png'], still:['Mello-still.png','Melo-still.png']},
+  roco:{name:'Roco',color:'#38bdf8',jump:['Roco-jump.png'],            still:['Roco-still.png']},
+  popo:{name:'Popo',color:'#9aa6b2',jump:['Popo-jump.png'],            still:['Popo-still.png']},
+  gira:{name:'Gira',color:'#f87171',jump:['Gira-jump.png'],            still:['Gira-still.png']},
+};
+function loadCand(cands){ const img=new Image(); let i=0;
+  const next=()=>{ if(i<cands.length) img.src='/beta/character/'+cands[i++]; };
+  img.onerror=next; next(); return img; }
+const SPRITES={};
+function spriteFor(id){ const c=CHARS[id]||CHARS.dila; if(!SPRITES[id]) SPRITES[id]={jump:loadCand(c.jump),still:loadCand(c.still)}; return SPRITES[id]; }
+const dilaSpr=spriteFor('dila');   // default used before a phone reports its character
 let laneLo=52, laneHi=74;
 function computeLaneRange(){ const ms=pitchData.notes.map(n=>n.midi).sort((a,b)=>a-b);
   if(ms.length){ const p=q=>ms[Math.min(ms.length-1,Math.max(0,Math.floor(q*ms.length)))]; laneLo=p(.05)-3; laneHi=p(.95)+3; }
@@ -680,7 +701,8 @@ function drawLane(t){
       const good=singing&&act&&semitoneDiff(p.curMidi,act.midi)<=TOL;
       const bob=singing?(good?Math.max(0,Math.sin(performance.now()/240))*12:Math.max(0,Math.sin(performance.now()/360))*4):0;
       const px=nowX + (i-(nP-1)/2)*spread;
-      const img=landed?dilaStill:dilaJump;
+      const spr=p.sprites||spriteFor(p.charId||'dila');
+      const img=landed?spr.still:spr.jump;
       if(nP>1){ g.save(); g.globalAlpha=.5; g.fillStyle=p.color; g.shadowColor=p.color; g.shadowBlur=14;
         g.beginPath(); g.ellipse(px,p.dilaY-6-bob,SH*0.26,SH*0.09,0,0,Math.PI*2); g.fill(); g.restore(); }
       if(ok(img)){ const w=SH*img.naturalWidth/img.naturalHeight; g.drawImage(img, px-w/2, p.dilaY-SH-bob, w, SH); }
@@ -688,7 +710,7 @@ function drawLane(t){
       if(nP>1){ g.font='bold 11px '+LANEFONT; g.textAlign='center'; const tw=g.measureText(p.name).width+12, ny=p.dilaY-SH-bob-16;
         g.fillStyle='rgba(0,0,0,.55)'; rr(g,px-tw/2,ny-9,tw,17,8); g.fill(); g.fillStyle=p.color; g.fillText(p.name,px,ny); }
     }); }
-    else if(ok(dilaStill)){ const w=SH*dilaStill.naturalWidth/dilaStill.naturalHeight; g.drawImage(dilaStill, nowX-w/2, groundY-SH, w, SH); }
+    else if(ok(dilaSpr.still)){ const im=dilaSpr.still; const w=SH*im.naturalWidth/im.naturalHeight; g.drawImage(im, nowX-w/2, groundY-SH, w, SH); }
   }
   for(const e of embers){ g.globalAlpha=Math.max(0,e.life); g.fillStyle=e.c; g.fillRect(e.x,e.y,e.r,e.r); } g.globalAlpha=1;
 }
