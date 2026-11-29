@@ -428,7 +428,7 @@ async function openSong(s){
   $('loading').classList.remove('show');
   showControls(); startPlay();
 }
-function goBack(){ stopAll(); stopCam(); reviewMode=false; $('reviewBar').classList.remove('show'); $('loading').classList.remove('show');
+function goBack(){ if(recording) stopRecording(); stopAll(); stopCam(); reviewMode=false; $('reviewBar').classList.remove('show'); $('loading').classList.remove('show');
   if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});
   $('playerPanel').classList.add('hidden'); $('libraryPanel').classList.remove('hidden');
   $('hdr').innerHTML='iMicobo Sing <span class="beta-tag">beta</span>'; $('backBtn').classList.add('hidden'); syncPairMini(); }
@@ -601,7 +601,8 @@ function exitReview(){ reviewMode=false; $('reviewBar').classList.remove('show')
 
 function onSongEnded(){ if(!referenceMode) finishSong(); }
 function finishSong(){ playing=false; finished=true; $('playBtn').textContent='▶'; cancelAnimationFrame(rafId); rafId=null;
-  try{ instrAudio.pause(); origAudio.pause(); }catch(_){} showControls(); showResults(); }
+  try{ instrAudio.pause(); origAudio.pause(); }catch(_){} showControls(); showResults();
+  if(recording) setTimeout(stopRecording,400); }   // let the final frame render, then auto-download
 
 function playerPct(p){
   const cut=songTime(); const vals=[];
@@ -768,41 +769,79 @@ function burst(){ const n=120,parts=[],cv=document.createElement('canvas');
   for(let i=0;i<n;i++) parts.push({x:innerWidth/2,y:innerHeight*0.4,vx:(Math.random()-.5)*14,vy:Math.random()*-14-4,c:cols[i%cols.length],r:Math.random()*6+3,life:1});
   let f=0; (function a(){ f++; g.clearRect(0,0,cv.width,cv.height); parts.forEach(p=>{ p.vy+=.4;p.x+=p.vx;p.y+=p.vy;p.life-=.011; g.globalAlpha=Math.max(0,p.life); g.fillStyle=p.c; g.fillRect(p.x,p.y,p.r,p.r); }); if(f<150) requestAnimationFrame(a); else cv.remove(); })(); }
 
-/* ============================ RECORD (screen + sound → downloadable video) ============================ */
+/* ============================ RECORD (player only → auto-download, no screen-share prompt) ============================ */
 let mediaRec=null, recChunks=[], recStream=null, recMime='', recording=false;
+let recCanvas=null, recCtx=null, recRAF=null, recW=0, recH=0, recLast=0;
 function pickRecMime(){ const c=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
   for(const m of c){ if(window.MediaRecorder&&MediaRecorder.isTypeSupported(m)) return m; } return ''; }
 function updateRecBtn(){ const b=$('recBtn'); if(!b) return; b.textContent=recording?'■ Stop':'● Record'; b.classList.toggle('rec',recording); }
-async function toggleRecord(){ if(recording){ stopRecording(); return; } await startRecording(); }
-function buildRecordMix(){   // fallback audio if the user didn't share tab audio: mix singers + music ourselves
-  if(!actx) return null; const dest=actx.createMediaStreamDestination();
+function toggleRecord(){ if(recording){ stopRecording(); return; } startRecording(); }
+/* mix the voices + music into one audio track for the recording */
+function buildRecordMix(){ if(!actx) return null; const dest=actx.createMediaStreamDestination();
   players.forEach(p=>{ if(p._src){ try{ p._src.connect(dest); }catch(_){} } });
   [instrAudio,origAudio].forEach(el=>{ if(!el) return; try{ if(!el._mix){ el._mix=actx.createMediaElementSource(el); el._mix.connect(actx.destination); } el._mix.connect(dest); }catch(_){} });
-  return dest.stream;
-}
-async function startRecording(){
-  if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia){ alert('Screen recording isn’t supported in this browser.'); return; }
-  let disp; try{ disp=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true}); }catch(e){ return; }   // cancelled
-  const tracks=[...disp.getVideoTracks()];
-  if(disp.getAudioTracks().length) tracks.push(...disp.getAudioTracks());    // tab audio (music + voices)
-  else { try{ const mix=buildRecordMix(); if(mix) mix.getAudioTracks().forEach(t=>tracks.push(t)); }catch(_){} }
+  return dest.stream; }
+function startRecording(){
+  if(!song) return; kickAudio();
+  if(!window.MediaRecorder){ alert('Recording isn’t supported in this browser.'); return; }
+  const stage=$('stage'), sw=stage.clientWidth||1280, sh=stage.clientHeight||720;
+  recW=Math.min(1280,Math.round(sw)); recH=Math.round(recW*sh/sw);
+  recCanvas=document.createElement('canvas'); recCanvas.width=recW; recCanvas.height=recH; recCtx=recCanvas.getContext('2d');
+  let vstream; try{ vstream=recCanvas.captureStream(30); }catch(e){ alert('Recording isn’t supported in this browser.'); return; }
+  let audioTrack=null; try{ const mix=buildRecordMix(); if(mix) audioTrack=mix.getAudioTracks()[0]; }catch(_){}
+  const tracks=[...vstream.getVideoTracks()]; if(audioTrack) tracks.push(audioTrack);
   recStream=new MediaStream(tracks); recMime=pickRecMime();
   try{ mediaRec=recMime?new MediaRecorder(recStream,{mimeType:recMime}):new MediaRecorder(recStream); }
   catch(e){ try{ mediaRec=new MediaRecorder(recStream); }catch(e2){ alert('Recording not supported here.'); cleanupRec(); return; } }
   recChunks=[]; mediaRec.ondataavailable=e=>{ if(e.data&&e.data.size) recChunks.push(e.data); };
   mediaRec.onstop=finalizeRecording;
-  const vt=disp.getVideoTracks()[0]; if(vt) vt.addEventListener('ended',()=>{ if(recording) stopRecording(); });  // user hit "Stop sharing"
-  mediaRec.start(1000); recording=true; updateRecBtn();
+  recording=true; updateRecBtn(); mediaRec.start(1000); recLast=0; recRAF=requestAnimationFrame(recDraw);
+  restartSong();                      // capture the whole performance from the top; auto-downloads when it ends
 }
-function stopRecording(){ recording=false; updateRecBtn(); if(mediaRec&&mediaRec.state!=='inactive'){ try{ mediaRec.stop(); }catch(_){} } }
-function finalizeRecording(){
-  const mp4=recMime.indexOf('mp4')>=0, type=mp4?'video/mp4':'video/webm', ext=mp4?'mp4':'webm';
+function stopRecording(){ if(!recording) return; recording=false; updateRecBtn();
+  if(recRAF) cancelAnimationFrame(recRAF); recRAF=null;
+  if(mediaRec&&mediaRec.state!=='inactive'){ try{ mediaRec.stop(); }catch(_){} } else cleanupRec(); }
+function finalizeRecording(){ const mp4=recMime.indexOf('mp4')>=0, type=mp4?'video/mp4':'video/webm', ext=mp4?'mp4':'webm';
   const blob=new Blob(recChunks,{type}); const url=URL.createObjectURL(blob);
-  const a=document.createElement('a'); a.href=url; a.download='imicobo-karaoke-'+Date.now()+'.'+ext;
-  document.body.appendChild(a); a.click(); setTimeout(()=>{ a.remove(); URL.revokeObjectURL(url); },1500);
-  cleanupRec();
+  const a=document.createElement('a'); a.href=url; a.download='imicobo-karaoke-'+Date.now()+'.'+ext; document.body.appendChild(a); a.click();
+  setTimeout(()=>{ a.remove(); URL.revokeObjectURL(url); },1500); cleanupRec(); }
+function cleanupRec(){ if(recStream){ recStream.getTracks().forEach(t=>{ try{ t.stop(); }catch(_){} }); } recStream=null; mediaRec=null; recChunks=[]; recCanvas=null; recCtx=null; }
+
+/* composite ONLY the player (bg/webcam + pitch lane + lyrics + score) onto the recording canvas */
+function recDraw(ts){ if(!recording) return; recRAF=requestAnimationFrame(recDraw);
+  if(ts&&recLast&&ts-recLast<32) return; recLast=ts||0;                      // ~30fps
+  const g=recCtx; if(!g) return; const stage=$('stage'), sc=recW/(stage.clientWidth||recW);
+  recBg(g);
+  const gd=g.createLinearGradient(0,0,0,recH); gd.addColorStop(0,'rgba(0,0,0,.5)'); gd.addColorStop(.38,'rgba(0,0,0,.2)'); gd.addColorStop(1,'rgba(0,0,0,.72)'); g.fillStyle=gd; g.fillRect(0,0,recW,recH);
+  const lane=$('lane'); if(lane){ const lh=(lane.clientHeight||recH*0.4)*sc; try{ g.drawImage(lane,0,0,recW,lh); }catch(_){} }
+  recLyrics(g,sc); recScore(g,sc);
 }
-function cleanupRec(){ if(recStream){ recStream.getTracks().forEach(t=>{ try{ t.stop(); }catch(_){} }); } recStream=null; mediaRec=null; recChunks=[]; }
+function recCover(g,vid,mirror){ const vw=vid.videoWidth||0, vh=vid.videoHeight||0; if(!vw||!vh) return false;
+  const s=Math.max(recW/vw,recH/vh), w=vw*s, h=vh*s, x=(recW-w)/2, y=(recH-h)/2;
+  g.save(); if(mirror){ g.translate(recW,0); g.scale(-1,1); } try{ g.drawImage(vid,x,y,w,h); }catch(_){ g.restore(); return false; } g.restore(); return true; }
+function recBg(g){ g.fillStyle='#05070a'; g.fillRect(0,0,recW,recH);
+  if(bgMode==='webcam'&&camStream){ if(recCover(g,$('bgCam'),true)) return; }
+  if(bgMode==='animation'&&bgReady){ if(recCover(g,$('bgVid'),false)) return; }
+  if(bgMode==='dark') return;
+  g.fillStyle='#070b12'; g.fillRect(0,0,recW,recH); const t=performance.now()/1000, R=Math.max(recW,recH)*0.5;
+  recBlob(g, recW*0.22+Math.sin(t/13)*recW*0.08, recH*0.2+Math.cos(t/11)*recH*0.08, R, '30,107,140');
+  recBlob(g, recW*0.8+Math.cos(t/16)*recW*0.08, recH*0.82+Math.sin(t/14)*recH*0.08, R, '107,46,140'); }
+function recBlob(g,x,y,r,rgb){ const rg=g.createRadialGradient(x,y,0,x,y,r); rg.addColorStop(0,'rgba('+rgb+',.42)'); rg.addColorStop(1,'rgba('+rgb+',0)'); g.fillStyle=rg; g.fillRect(0,0,recW,recH); }
+function recLyrics(g,sc){ if(!lrcWords.length) return; const t=songTime()-(pitchData.offset||0)-LAT;
+  let idx=lrcWords.findIndex(l=>l.end>t); if(idx<0) idx=lrcWords.length-1; const cur=lrcWords[idx];
+  const laneH=(($('lane').clientHeight)||recH*0.4)*sc, cy=(laneH+recH)/2, fs=Math.max(18,Math.round(recH*0.072));
+  g.textBaseline='middle'; g.font='800 '+fs+'px -apple-system,system-ui,sans-serif';
+  const ws=(cur.words&&cur.words.length)?cur.words:cur.text.split(/\s+/).filter(Boolean).map(w=>({w,t:cur.start}));
+  const space=g.measureText(' ').width; let total=0; ws.forEach(o=>total+=g.measureText(o.w).width+space); total-=space;
+  let x=recW/2-total/2; g.textAlign='left';
+  ws.forEach(o=>{ const sung=t>=o.t||cur.end<=t; g.save(); g.shadowColor='rgba(0,0,0,.9)'; g.shadowBlur=8; g.fillStyle=sung?'#5eead4':'#f3f7fb'; g.fillText(o.w,x,cy); g.restore(); x+=g.measureText(o.w).width+space; });
+  const nx=lrcWords[idx+1]; if(nx){ const fs2=Math.round(fs*0.8); g.font='800 '+fs2+'px -apple-system,system-ui,sans-serif'; g.textAlign='center'; g.globalAlpha=.5;
+    g.save(); g.shadowColor='rgba(0,0,0,.9)'; g.shadowBlur=8; g.fillStyle='#e7eef6'; g.fillText(nx.text, recW/2, cy+fs*1.25); g.restore(); g.globalAlpha=1; } }
+function recScore(g,sc){ g.textBaseline='top';
+  if(players.length>=2){ let y=Math.round(recH*0.03); const fs=Math.max(12,Math.round(recH*0.04)); g.font='800 '+fs+'px monospace'; g.textAlign='right';
+    players.forEach(p=>{ g.save(); g.shadowColor='rgba(0,0,0,.8)'; g.shadowBlur=6; g.fillStyle=p.color; g.fillText(p.name+'  '+Math.round(p.score), recW-18, y); g.restore(); y+=fs*1.4; }); }
+  else { const p=players[0], fs=Math.max(22,Math.round(recH*0.1)); g.font='800 '+fs+'px monospace'; g.textAlign='right';
+    g.save(); g.shadowColor='rgba(0,0,0,.8)'; g.shadowBlur=8; g.fillStyle='rgba(252,211,77,.9)'; g.fillText(String(p?Math.round(p.score):0), recW-18, Math.round(recH*0.03)); g.restore(); } }
 
 /* ============================ FULLSCREEN + CONTROLS ============================ */
 function toggleFS(){ const el=$('stage');
